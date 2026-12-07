@@ -10,6 +10,7 @@ backups/
 *.xls
 *.inspect.ndjson
 *.tmp
+.piptmp/
 .env
 .env.*
 !.env.example

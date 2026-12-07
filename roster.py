@@ -41,7 +41,7 @@ def password_digest(password, salt):
 
 def verify(account, password):
     with service.connection() as db:
-        row = db.execute("SELECT salt,digest FROM student_credentials WHERE account=?", (account,)).fetchone()
+        row = db.execute("SELECT salt,digest FROM student_credentials WHERE account=%s", (account,)).fetchone()
     return bool(row and hmac.compare_digest(row["digest"], password_digest(password,row["salt"])))
 
 
@@ -104,15 +104,15 @@ def import_sheet(content,owner="teacher"):
         salt = secrets.token_bytes(16)
         credentials.append((account,salt,password_digest(password,salt)))
     with service.connection() as db:
-        db.execute("BEGIN IMMEDIATE")
         for number,group,name,account,_ in rows:
-            if db.execute("SELECT 1 FROM identities WHERE account=?",(account,)).fetchone():
+            if db.execute("SELECT 1 FROM identities WHERE account=%s",(account,)).fetchone():
                 raise ValueError(f"第 {number} 行账号「{account}」已存在，本次未导入。")
-            db.execute("INSERT OR IGNORE INTO classes(name) VALUES(?)",(group,))
-            db.execute("INSERT INTO students(account,name,class_name) VALUES(?,?,?)",(account,name,group))
+            db.execute("INSERT INTO classes(name) VALUES(%s) ON CONFLICT (name) DO NOTHING",(group,))
+            db.execute("INSERT INTO students(account,name,class_name) VALUES(%s,%s,%s)",(account,name,group))
             cid=service.classroom(db,owner,group)
-            db.execute("INSERT INTO memberships VALUES(?,?)",(cid,account))
-            db.execute("INSERT INTO identities(account,name,role) VALUES(?,?,'student')",(account,name))
-        db.executemany("INSERT INTO student_credentials VALUES(?,?,?)",credentials)
-        db.executemany("UPDATE identities SET salt=?,digest=? WHERE account=?",[(salt,digest,a) for a,salt,digest in credentials])
+            db.execute("INSERT INTO memberships VALUES(%s,%s)",(cid,account))
+            db.execute("INSERT INTO identities(account,name,role) VALUES(%s,%s,'student')",(account,name))
+        with db.cursor() as cur:
+            cur.executemany("INSERT INTO student_credentials VALUES(%s,%s,%s)", credentials)
+            cur.executemany("UPDATE identities SET salt=%s,digest=%s WHERE account=%s", [(salt,digest,a) for a,salt,digest in credentials])
     return {"count":len(rows),"classes":len({group for _,group,_,_,_ in rows})}

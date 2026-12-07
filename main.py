@@ -21,7 +21,10 @@ passwords = {"teacher":"teach-demo",**{a:a+"-demo" for a in learning.STUDENTS}}
 
 _demo_token=service.demo_context.set(True)
 try:
-    service.initialize()
+    try:
+        service.initialize()
+    except Exception as exc:
+        print(f"[warning] Demo database initialization failed ({type(exc).__name__}).")
 finally:
     service.demo_context.reset(_demo_token)
 
@@ -97,7 +100,7 @@ def demo_login(role:Literal["teacher","student"],response:Response):
 @app.post("/api/login")
 def login(data: Login, request:Request,response: Response):
     with service.connection() as db:
-        row=db.execute("SELECT * FROM identities WHERE account=?",(data.account,)).fetchone()
+        row=db.execute("SELECT * FROM identities WHERE account=%s",(data.account,)).fetchone()
     valid=row and (hmac.compare_digest(row["digest"],roster.password_digest(data.password,row["salt"])) if row["digest"]
                    else local_access(request) and passwords.get(data.account)==data.password)
     if not valid or data.role and data.role!=row["role"]:
@@ -119,10 +122,9 @@ def register(data:Registration):
     salt=secrets.token_bytes(16)
     digest=roster.password_digest(data.password,salt)
     with service.connection() as db:
-        db.execute("BEGIN IMMEDIATE")
-        if db.execute("SELECT 1 FROM identities WHERE account=?",(account,)).fetchone():raise ValueError("该账号已存在。")
-        db.execute("INSERT INTO identities(account,name,role,salt,digest) VALUES(?,?,?,?,?)",(account,name,data.role,salt,digest))
-        if data.role=="student":db.execute("INSERT INTO students(account,name) VALUES(?,?)",(account,name))
+        if db.execute("SELECT 1 FROM identities WHERE account=%s",(account,)).fetchone():raise ValueError("该账号已存在。")
+        db.execute("INSERT INTO identities(account,name,role,salt,digest) VALUES(%s,%s,%s,%s,%s)",(account,name,data.role,salt,digest))
+        if data.role=="student":db.execute("INSERT INTO students(account,name) VALUES(%s,%s)",(account,name))
     return {"ok":True}
 
 class ClassName(BaseModel):
@@ -133,8 +135,7 @@ def create_class(data:ClassName,user=Depends(require_teacher)):
     name=data.name.strip()
     if not name:raise ValueError("请填写班级名称。")
     with service.connection() as db:
-        db.execute("BEGIN IMMEDIATE")
-        if db.execute("SELECT 1 FROM classrooms WHERE owner=? AND name=?",(user,name)).fetchone():
+        if db.execute("SELECT 1 FROM classrooms WHERE owner=%s AND name=%s",(user,name)).fetchone():
             raise ValueError("你已创建同名班级。")
         service.classroom(db,user,name)
     return {"ok":True}
@@ -146,10 +147,9 @@ class Invitation(BaseModel):
 def join_class(data:Invitation,user=Depends(actor)):
     if service.is_teacher(user):raise HTTPException(403,"请使用学生账号。")
     with service.connection() as db:
-        db.execute("BEGIN IMMEDIATE")
-        row=db.execute("SELECT * FROM classrooms WHERE invite=?",(data.invite.strip().upper(),)).fetchone()
+        row=db.execute("SELECT * FROM classrooms WHERE invite=%s",(data.invite.strip().upper(),)).fetchone()
         if not row:raise ValueError("邀请码无效。")
-        db.execute("INSERT OR IGNORE INTO memberships VALUES(?,?)",(row["id"],user))
+        db.execute("INSERT INTO memberships VALUES(%s,%s) ON CONFLICT (classroom,student) DO NOTHING",(row["id"],user))
     return {"ok":True}
 
 @app.post("/api/logout")
@@ -162,14 +162,14 @@ def logout(request: Request, response: Response):
 def dashboard(user=Depends(actor)):
     teacher=service.is_teacher(user)
     with service.connection() as db:
-        profile=db.execute("SELECT name FROM identities WHERE account=?",(user,)).fetchone()
+        profile=db.execute("SELECT name FROM identities WHERE account=%s",(user,)).fetchone()
         rows=db.execute("""SELECT s.account,s.name,c.name AS grp FROM students s JOIN memberships m ON m.student=s.account
-            JOIN classrooms c ON c.id=m.classroom WHERE c.owner=? ORDER BY s.account""",(user,)).fetchall() if teacher else []
+            JOIN classrooms c ON c.id=m.classroom WHERE c.owner=%s ORDER BY s.account""",(user,)).fetchall() if teacher else []
         classes=[dict(r) for r in db.execute("""SELECT c.id,c.name,c.invite,COUNT(m.student) AS count FROM classrooms c
-            LEFT JOIN memberships m ON m.classroom=c.id WHERE c.owner=? GROUP BY c.id ORDER BY c.name""",(user,))] if teacher else [
+            LEFT JOIN memberships m ON m.classroom=c.id WHERE c.owner=%s GROUP BY c.id ORDER BY c.name""",(user,))] if teacher else [
             dict(r) for r in db.execute("""SELECT c.id,c.name,i.name AS teacher FROM classrooms c JOIN identities i ON i.account=c.owner
-            JOIN memberships m ON m.classroom=c.id WHERE m.student=? ORDER BY c.name""",(user,))]
-        drafts=[dict(id=r["id"],version=r["version"],**json.loads(r["payload"])) for r in db.execute("SELECT * FROM teacher_drafts WHERE owner=? ORDER BY rowid DESC",(user,))] if teacher else []
+            JOIN memberships m ON m.classroom=c.id WHERE m.student=%s ORDER BY c.name""",(user,))]
+        drafts=[dict(id=r["id"],version=r["version"],**json.loads(r["payload"])) for r in db.execute("SELECT * FROM teacher_drafts WHERE owner=%s ORDER BY created_at DESC",(user,))] if teacher else []
     memberships={}
     for row in rows:
         memberships.setdefault(row["account"],[]).append(row["grp"])
@@ -225,14 +225,14 @@ def inbox(user=Depends(student_actor)):
             SELECT m.id, m.body, m.read_at, t.id AS task, t.title,
                    (SELECT COUNT(*) FROM questions WHERE task=t.id AND id<=q.id) AS number
             FROM messages m JOIN questions q ON q.id=m.question JOIN tasks t ON t.id=q.task
-            WHERE m.student=? AND m.author='teacher' AND t.id IN ({service.VISIBLE_TASKS}) ORDER BY m.id DESC
+            WHERE m.student=%s AND m.author='teacher' AND t.id IN ({service.VISIBLE_TASKS}) ORDER BY m.id DESC
         """,(user,user))]
 
 @app.post("/api/inbox/{message}/read")
 def read_reply(message:int,user=Depends(student_actor)):
     with service.connection() as db:
-        updated=db.execute("""UPDATE messages SET read_at=COALESCE(read_at,CURRENT_TIMESTAMP)
-                              WHERE id=? AND student=? AND author='teacher'""",(message,user))
+        updated=db.execute("""UPDATE messages SET read_at=COALESCE(read_at,CURRENT_TIMESTAMP::text)
+                              WHERE id=%s AND student=%s AND author='teacher'""",(message,user))
         if not updated.rowcount:
             raise HTTPException(404,"回复不存在。")
     return {"ok":True}
@@ -270,9 +270,9 @@ async def upload(request: Request, name: str, user=Depends(actor)):
 @app.get("/api/files/{fid}")
 def download(fid: int, user=Depends(actor)):
     with service.connection() as db:
-        row = db.execute(f"""SELECT * FROM files f WHERE id=? AND (owner=? OR
+        row = db.execute(f"""SELECT * FROM files f WHERE id=%s AND (owner=%s OR
             EXISTS(SELECT 1 FROM questions WHERE image=f.id AND task IN ({service.VISIBLE_TASKS})) OR
-            EXISTS(SELECT 1 FROM answer_files a JOIN submissions s ON s.id=a.sub JOIN tasks t ON t.id=s.task WHERE a.file=f.id AND t.owner=?))""",(fid,user,user,user)).fetchone()
+            EXISTS(SELECT 1 FROM answer_files a JOIN submissions s ON s.id=a.sub JOIN tasks t ON t.id=s.task WHERE a.file=f.id AND t.owner=%s))""",(fid,user,user,user)).fetchone()
     if not row: raise HTTPException(404,"文件不可用。")
     mode = "inline" if row["mime"].startswith("image/") else "attachment"
     return Response(bytes(row["content"]),media_type=row["mime"],headers={
@@ -284,7 +284,7 @@ class Study(BaseModel):
     favorite: bool | None = None
 
 def check_question(db,q,student):
-    if not db.execute(f"SELECT 1 FROM questions WHERE id=? AND task IN ({service.VISIBLE_TASKS})",(q,student)).fetchone():
+    if not db.execute(f"SELECT 1 FROM questions WHERE id=%s AND task IN ({service.VISIBLE_TASKS})",(q,student)).fetchone():
         raise HTTPException(404,"题目不存在。")
 
 @app.post("/api/questions/{q}/study")
@@ -292,8 +292,8 @@ def study(q: int, data: Study, user=Depends(actor)):
     if service.is_teacher(user): raise HTTPException(403,"请使用学生账号。")
     with service.connection() as db:
         check_question(db,q,user)
-        db.execute("""INSERT INTO study(question,student,note,favorite) VALUES(?,?,COALESCE(?,''),COALESCE(?,0))
-            ON CONFLICT(question,student) DO UPDATE SET note=COALESCE(?,note),favorite=COALESCE(?,favorite)""",
+        db.execute("""INSERT INTO study(question,student,note,favorite) VALUES(%s,%s,COALESCE(%s,''),COALESCE(%s,FALSE))
+            ON CONFLICT (question,student) DO UPDATE SET note=COALESCE(%s,study.note),favorite=COALESCE(%s,study.favorite)""",
             (q,user,data.note,data.favorite,data.note,data.favorite))
     return {"ok":True}
 
@@ -302,13 +302,13 @@ def retry_question(q:int, data:Answer, user=Depends(student_actor)):
     with service.connection() as db:
         check_question(db,q,user)
         row=db.execute("""SELECT q.*, t.after_review, s.id AS submission FROM questions q
-            JOIN study b ON b.question=q.id AND b.student=? AND b.favorite=1
+            JOIN study b ON b.question=q.id AND b.student=%s AND b.favorite = TRUE
             JOIN tasks t ON t.id=q.task
             LEFT JOIN submissions s ON s.task=t.id AND s.student=b.student
-            WHERE q.id=?""",(user,q)).fetchone()
+            WHERE q.id=%s""",(user,q)).fetchone()
         if not row: raise HTTPException(404,"此题不在你的错题本中。")
         if not row["submission"]: raise ValueError("提交原任务后即可重做。")
-        if row["after_review"] and db.execute("SELECT 1 FROM answers WHERE sub=? AND score IS NULL",(row["submission"],)).fetchone():
+        if row["after_review"] and db.execute("SELECT 1 FROM answers WHERE sub=%s AND score IS NULL",(row["submission"],)).fetchone():
             raise ValueError("原任务批阅完成后即可重做。")
         solution=json.loads(row["solution"])
         correct=None
@@ -334,10 +334,9 @@ def message(q: int, data: Message, user=Depends(actor)):
     body = data.body.strip()
     if not body: raise ValueError("请输入答疑内容。")
     with service.connection() as db:
-        if teacher and not db.execute("SELECT 1 FROM questions q JOIN tasks t ON t.id=q.task WHERE q.id=? AND t.owner=?",(q,user)).fetchone():raise HTTPException(404,"题目不存在。")
+        if teacher and not db.execute("SELECT 1 FROM questions q JOIN tasks t ON t.id=q.task WHERE q.id=%s AND t.owner=%s",(q,user)).fetchone():raise HTTPException(404,"题目不存在。")
         check_question(db,q,student)
-        if not db.execute("SELECT 1 FROM students WHERE account=?",(student,)).fetchone():
+        if not db.execute("SELECT 1 FROM students WHERE account=%s",(student,)).fetchone():
             raise ValueError("请选择学生。")
-        db.execute("INSERT INTO messages(question,student,author,body) VALUES(?,?,?,?)",(q,student,"teacher" if teacher else user,body))
+        db.execute("INSERT INTO messages(question,student,author,body) VALUES(%s,%s,%s,%s)",(q,student,"teacher" if teacher else user,body))
     return {"ok":True}
-
