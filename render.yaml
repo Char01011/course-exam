@@ -1,0 +1,11 @@
+# Render Blueprint: create the web service from this file with New + -> Blueprint.
+services:
+  - type: web
+    name: course-exam
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt && npm install --prefix frontend && npm run build --prefix frontend
+    startCommand: uvicorn run:app --host 0.0.0.0 --port $PORT
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12"
