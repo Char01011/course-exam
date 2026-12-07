@@ -17,10 +17,10 @@ async function api(path:string, data?:unknown){
   const res=await fetch('/api'+path,data===undefined?{cache:'no-store'}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)})
   const status='HTTP '+res.status
   if(!res.headers.get('content-type')?.includes('application/json')){
-    throw new Error('接口 /api'+path+' 未返回 JSON（'+status+'）。请检查 8000 端口的后端服务和前端代理。')
+    throw new Error('接口 /api'+path+' 未返回 JSON（'+status+'）。请稍后刷新重试。')
   }
   const body=await res.json().catch(()=>{
-    throw new Error('接口 /api'+path+' 返回的数据为空或不完整（'+status+'）。请查看后端运行窗口。')
+    throw new Error('接口 /api'+path+' 返回的数据为空或不完整（'+status+'）。请稍后重试。')
   })
   if(!res.ok) throw new Error(typeof body?.detail==='string'?body.detail:'请求失败（'+status+'），请检查输入或查看后端运行窗口。')
   return body

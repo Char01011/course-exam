@@ -23,7 +23,9 @@ _demo_token=service.demo_context.set(True)
 try:
     try:
         service.initialize()
+        demo_ready = True
     except Exception as exc:
+        demo_ready = False
         print(f"[warning] Demo database initialization failed ({type(exc).__name__}).")
 finally:
     service.demo_context.reset(_demo_token)
@@ -95,6 +97,8 @@ def demo_accounts(request:Request):
 
 @app.post("/api/demo/{role}")
 def demo_login(role:Literal["teacher","student"],response:Response):
+    if not demo_ready:
+        raise HTTPException(503, "演示空间暂时不可用，请使用注册账号登录。")
     return sign_in("teacher" if role=="teacher" else "c103",response,True)
 
 @app.post("/api/login")

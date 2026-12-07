@@ -250,7 +250,7 @@ def dashboard(user):
             if not teacher and own and subs[0]["reviewed"]:
                 classmates = [r["student"] for r in db.execute("""SELECT DISTINCT b.student FROM classrooms c JOIN memberships a ON c.id=a.classroom
                     JOIN memberships b ON c.id=b.classroom WHERE a.student=%s AND c.owner=%s
-                    AND (%s IS NULL OR c.name IN (SELECT value FROM jsonb_array_elements_text(%s::jsonb)))""",
+                    AND (%s::text IS NULL OR c.name IN (SELECT value FROM jsonb_array_elements_text(%s::jsonb)))""",
                     (user, task["owner"], task["target_classes"], task["target_classes"]))]
                 finished = [r["student"] for r in db.execute("SELECT student FROM submissions WHERE task=%s ORDER BY id", (tid,)) if r["student"] in classmates]
                 progress = dict(class_size=len(classmates), finished=len(finished), position=finished.index(user) + 1 if user in finished else None)
