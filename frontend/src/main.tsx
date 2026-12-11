@@ -1,13 +1,12 @@
 import React,{useEffect,useRef,useState} from 'react'
 import {createRoot} from 'react-dom/client'
 import {Alert,AutoComplete,Button,Card,ConfigProvider,Form,Input,InputNumber,Select,Space,Tag} from 'antd'
-import * as echarts from 'echarts'
 import {type TeacherDraft,type Attempt,answerText,Choices,ReviewOptions,AnswerSheet,Discussion,Prompt,Publish,StudyTools,type Q as Question} from './Learning'
 import {SignalArt} from './SignalArt'
 import './style.css'
 
 type Reply={id:number,task:number,title:string,number:number,body:string,read_at:string|null}
-type Submission={reviewed:boolean,student:string,id:number,name:string,total:number|null,answers:{question:number,body:string,files:{id:number,name:string}[],score:number|null}[]}
+type Submission={timed_out?:boolean,reviewed:boolean,student:string,id:number,name:string,total:number|null,answers:{question:number,body:string,files:{id:number,name:string}[],score:number|null}[]}
 type Task={target_classes:string[]|null,after_review?:boolean,objective_only:boolean,attempt:Attempt|null,category:string,minutes:number|null,show_score:boolean,show_key:boolean,show_analysis:boolean,progress:{comparison?:{mine:number,average:number,highest:number,maximum:number,count:number},rank?:number,ranked?:number,finished:number,class_size:number,position:number|null},deadline?:string|null,id:number,title:string,questions:Question[],submissions:Submission[],maximum:number,graded:number,average:number|null,passed:number|null}
 type Classroom={id:number,name:string,count?:number,invite?:string,teacher?:string}
 type Desk={memberships:Record<string,string[]>,classes:Classroom[],demo:boolean,drafts?:TeacherDraft[],groups:Record<string,string>,students:Record<string,string>,name:string,teacher:boolean,tasks:Task[]}
@@ -26,19 +25,12 @@ async function api(path:string, data?:unknown){
   return body
 }
 
-function Chart({labels,series}:{labels:string[],series:{name:string,data:(number|null)[]}[]}){
-  const el=useRef<HTMLDivElement>(null)
-  useEffect(()=>{
-    if(!el.current) return
-    const chart=echarts.init(el.current)
-    chart.setOption({color:['#6251c9','#52827c'],tooltip:{trigger:'axis'},legend:{bottom:0},grid:{left:50,right:16,top:25,bottom:65},
-      xAxis:{type:'category',data:labels,axisLabel:{width:90,overflow:'truncate'}},yAxis:{type:'value',min:0,max:100,axisLabel:{formatter:'{value}%'}},
-      series:series.map(s=>({...s,type:'bar',barMaxWidth:32,itemStyle:{borderRadius:[5,5,0,0]}}))})
-    const observer=new ResizeObserver(()=>chart.resize())
-    observer.observe(el.current)
-    return ()=>{observer.disconnect();chart.dispose()}
-  },[labels,series])
-  return <div ref={el} style={{height:250}}/>
+const LazyChart = React.lazy(() => import('./Chart'))
+
+function Chart(props: React.ComponentProps<typeof LazyChart>) {
+  return <React.Suspense fallback={<div role="status" style={{height:250}}>正在加载图表…</div>}>
+    <LazyChart {...props}/>
+  </React.Suspense>
 }
 
 function deadlineText(task:Task){
@@ -181,7 +173,7 @@ function TaskDetail({t,teacher,act,students,groups,area}:{area?:TeacherArea,grou
     {(!teacher||area==='review'&&selectedStudent)&&<>
     {!teacher&&!own&&closed(t)?<Alert message="作业已截止" type="info"/>:!teacher&&!own&&t.attempt?<AnswerSheet attempt={t.attempt} id={t.id} questions={t.questions} act={act}/>:
       <><p>{teacher?'学生答卷':'我的提交'}</p>{!visible.length&&<p>该学生尚未提交本次作业。</p>}{visible.map(s=><Form key={s.id} layout="vertical" className="submission" onFinish={v=>act('/submissions/'+s.id+'/grade',v)}>
-        <h3>{s.name} <Tag color={teacher&&!s.reviewed?'orange':undefined}>{!teacher?studentScore(t,s):!s.reviewed?'待批阅':s.total+' / '+t.maximum+' 分'}</Tag></h3>
+        <h3>{s.name} {s.timed_out&&<Tag color="orange">超时自动交卷</Tag>}<Tag color={teacher&&!s.reviewed?'orange':undefined}>{!teacher?studentScore(t,s):!s.reviewed?'待批阅':s.total+' / '+t.maximum+' 分'}</Tag></h3>
         {s.answers.map((a,i)=>{const q=t.questions.find(q=>q.id===a.question)!
           const showScore=canSeeQuestionScore(t,q)
           return <section key={q.id} className="question-card" aria-label={'第 '+(i+1)+' 题'}>
@@ -189,7 +181,7 @@ function TaskDetail({t,teacher,act,students,groups,area}:{area?:TeacherArea,grou
             {q.options.length>0&&<div className="question-zone"><h4>题目选项</h4>
               <ReviewOptions q={teacher||t.show_key?q:{...q,solution:undefined}}/></div>}
             <div className="question-zone response-zone"><h4>{teacher?'学生作答':'我的作答'}</h4>
-              {a.body&&<p>{answerText(q,a.body)}</p>}
+              {s.timed_out&&!a.body&&!a.files.length&&<p>未作答</p>}{a.body&&<p>{answerText(q,a.body)}</p>}
               {a.files.map(f=><p key={f.id}><a href={'/api/files/'+f.id} target="_blank" rel="noreferrer">{f.name}</a></p>)}
               {teacher?<Form.Item name={String(q.id)} label={'得分（满分 '+q.maximum+'）'} initialValue={a.score} rules={[{required:true,message:'请填写分数'}]}><InputNumber min={0} max={q.maximum} precision={0}/></Form.Item>:
                 showScore&&<p className="question-score">{a.score==null?'待批阅 · 本题满分 '+q.maximum+' 分':'本题得分 '+a.score+' / '+q.maximum+' 分'}</p>}
@@ -288,7 +280,7 @@ function Classes({desk,act}:{desk:Desk,act:Action}){
         }}>复制</Button></Space>}</div>)}</Card></section>
 }
 
-type RetryFeedback={correct:boolean|null,solution:number[],reference:string,explanation:string}
+type RetryFeedback={correct:boolean|null,solution?:number[],reference?:string,explanation?:string}
 
 function RetryQuestion({q,i,task,act}:{q:Question,i:number,task:Task,act:Action}){
   const [phase,setPhase]=useState<'idle'|'answer'|'result'>('idle')
@@ -312,9 +304,9 @@ function RetryQuestion({q,i,task,act}:{q:Question,i:number,task:Task,act:Action}
         <Button type="primary" loading={busy} disabled={q.kind==='short'?!body.trim():choices.length===0} onClick={submit}>提交本题</Button>
       </div>:result&&<div className="question-zone">
         <Alert showIcon type={result.correct===null?'info':result.correct?'success':'warning'}
-          message={result.correct===null?'已提交，请自行核对答案':result.correct?'回答正确':'回答有误，已保留在错题本'}/>
+          message={result.correct===null?(result.solution?'已提交，可自行核对答案':'重做已提交'):result.correct?'回答正确':'回答有误，已保留在错题本'}/>
         <p>我的答案　{q.kind==='short'?body:answerText(q,choices.map(i=>q.options[i]).join('、'))}</p>
-        <h4>标准答案</h4>{q.kind==='short'?<p>{result.reference||'教师未填写参考答案'}</p>:<ReviewOptions q={{...q,solution:result.solution}}/>}
+        {result.solution&&<><h4>标准答案</h4>{q.kind==='short'?<p>{result.reference||'教师未填写参考答案'}</p>:<ReviewOptions q={{...q,solution:result.solution}}/>}</>}
         {result.explanation&&<><h4>解析</h4><p>{result.explanation}</p></>}
         <Space wrap><Button onClick={start}>再做一次</Button>
           <Button onClick={()=>setPhase('idle')}>保留在错题本</Button>

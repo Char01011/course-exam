@@ -1,3 +1,6 @@
+import asyncio
+import logging
+from contextlib import asynccontextmanager, suppress
 import secrets
 import hmac
 import re
@@ -13,7 +16,37 @@ from pydantic import AwareDatetime, BaseModel, Field, StrictInt
 import service
 import roster
 
-app = FastAPI(title="课程考试管理系统")
+def collect_workspace(demo):
+    token = service.demo_context.set(demo)
+    try:
+        with service.connection() as db:
+            service.collect_expired(db)
+    finally:
+        service.demo_context.reset(token)
+
+
+async def collect_periodically():
+    while True:
+        for demo in ([False, True] if demo_ready else [False]):
+            try:
+                await asyncio.to_thread(collect_workspace, demo)
+            except Exception:
+                logging.getLogger(__name__).exception("定时收卷失败，将在下一轮重试")
+        await asyncio.sleep(15)
+
+
+@asynccontextmanager
+async def lifespan(app):
+    collector = asyncio.create_task(collect_periodically())
+    try:
+        yield
+    finally:
+        collector.cancel()
+        with suppress(asyncio.CancelledError):
+            await collector
+
+
+app = FastAPI(title="课程考试管理系统", lifespan=lifespan)
 service.initialize()
 sessions = {}
 # Local classroom demo accounts. Sessions expire when the server stops.
@@ -67,6 +100,8 @@ class Task(BaseModel):
     target_classes: list[str] | None = None
     category: Literal["作业","考试"] = "作业"
     minutes: Annotated[StrictInt,Field(ge=1,le=10080)] | None = None
+    after_review: bool = False
+    objective_only: bool = False
     show_key: bool = False
     show_analysis: bool = False
     show_score: bool = True
@@ -305,14 +340,16 @@ def study(q: int, data: Study, user=Depends(actor)):
 def retry_question(q:int, data:Answer, user=Depends(student_actor)):
     with service.connection() as db:
         check_question(db,q,user)
-        row=db.execute("""SELECT q.*, t.after_review, s.id AS submission FROM questions q
+        row=db.execute("""SELECT q.*, t.after_review,t.show_key,t.show_analysis,t.show_score,t.objective_only, s.id AS submission FROM questions q
             JOIN study b ON b.question=q.id AND b.student=%s AND b.favorite = TRUE
             JOIN tasks t ON t.id=q.task
             LEFT JOIN submissions s ON s.task=t.id AND s.student=b.student
             WHERE q.id=%s""",(user,q)).fetchone()
         if not row: raise HTTPException(404,"此题不在你的错题本中。")
         if not row["submission"]: raise ValueError("提交原任务后即可重做。")
-        if row["after_review"] and db.execute("SELECT 1 FROM answers WHERE sub=%s AND score IS NULL",(row["submission"],)).fetchone():
+        reviewed = not db.execute("SELECT 1 FROM answers WHERE sub=%s AND score IS NULL",(row["submission"],)).fetchone()
+        feedback = service.feedback_rules(row, True, reviewed)
+        if not feedback["released"]:
             raise ValueError("原任务批阅完成后即可重做。")
         solution=json.loads(row["solution"])
         correct=None
@@ -325,7 +362,12 @@ def retry_question(q:int, data:Answer, user=Depends(student_actor)):
                 (row["kind"]!="multiple" and len(choices)!=1)):
                 raise ValueError("请选择有效选项。")
             correct=choices==set(solution)
-        return dict(correct=correct,solution=solution,reference=row["reference"],explanation=row["explanation"])
+        result = {"correct": correct if feedback["show_key"] else None}
+        if feedback["show_key"]:
+            result.update(solution=solution, reference=row["reference"])
+        if feedback["show_analysis"]:
+            result["explanation"] = row["explanation"]
+        return result
 
 class Message(BaseModel):
     body: str = Field(max_length=5000)

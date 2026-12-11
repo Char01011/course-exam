@@ -48,7 +48,7 @@ export function Choices({kind,options,value,onChange}:{kind:Kind,options:string[
     <Radio.Group className={cls} options={items} value={value[0]} onChange={e=>onChange([e.target.value])}/>
 }
 
-export type TeacherDraft={target_classes?:string[]|null,id:string,version:number,title:string,category:string,deadline:string|null,minutes:number|null,show_key:boolean,show_analysis:boolean,show_score:boolean,questions:Omit<Draft,'key'|'file'>[]}
+export type TeacherDraft={after_review?:boolean,objective_only?:boolean,target_classes?:string[]|null,id:string,version:number,title:string,category:string,deadline:string|null,minutes:number|null,show_key:boolean,show_analysis:boolean,show_score:boolean,questions:Omit<Draft,'key'|'file'>[]}
 
 export function Publish({act,saved,classes}:{classes:string[],act:Action,saved?:TeacherDraft}){
   const [title,setTitle]=useState(saved?.title??''),[rows,setRows]=useState<Draft[]>(()=>saved?.questions.map((q,key)=>({...q,key}))??[draft(0)])
@@ -56,6 +56,7 @@ export function Publish({act,saved,classes}:{classes:string[],act:Action,saved?:
   const [deadline,setDeadline]=useState(()=>saved?.deadline?new Date(Date.parse(saved.deadline)+8*3600000).toISOString().slice(0,16):'')
   const [category,setCategory]=useState(saved?.category??'作业'),[minutes,setMinutes]=useState<number|null>(saved?.minutes??null)
   const [showKey,setKey]=useState(saved?.show_key??false),[showAnalysis,setAnalysis]=useState(saved?.show_analysis??false),[showScore,setScore]=useState(saved?.show_score??true)
+  const [afterReview,setAfterReview]=useState(saved?.after_review??false),[showSubjective,setSubjective]=useState(!saved?.objective_only)
   const [targets,setTargets]=useState<string[]>(saved?.target_classes??[])
   const [draftId]=useState(()=>saved?.id??crypto.randomUUID())
   const next=React.useRef(rows.length)
@@ -69,7 +70,7 @@ export function Publish({act,saved,classes}:{classes:string[],act:Action,saved?:
         const image=q.file?(await upload(q.file)).id:q.image??null
         questions.push({reference:q.reference,explanation:q.explanation,kind:q.kind,prompt:q.prompt,maximum:q.maximum,image,options:optionsFor(q),solution:q.solution})
       }
-      const task={target_classes:targets,title,questions,category,minutes,show_key:showKey,show_analysis:showAnalysis,show_score:showScore,deadline:deadline?deadline+':00+08:00':null}
+      const task={target_classes:targets,title,questions,category,minutes,after_review:afterReview,objective_only:!showSubjective,show_key:showKey,show_analysis:showAnalysis,show_score:showScore,deadline:deadline?deadline+':00+08:00':null}
       if(saveOnly){
         if(await act('/teacher-drafts/'+draftId,{version:saved?.version??0,task}))location.hash=''
       }else{
@@ -83,9 +84,10 @@ export function Publish({act,saved,classes}:{classes:string[],act:Action,saved?:
     <div className="assignment-settings"><label>任务类型<Select value={category} onChange={setCategory} options={['作业','考试'].map(value=>({value,label:value}))}/></label><label>作答时限（分钟）<InputNumber style={{width:'100%'}} min={1} max={10080} precision={0} value={minutes} placeholder="不限时" onChange={setMinutes}/></label></div>
     <label>投放班级<Select mode="multiple" aria-label="投放班级" placeholder="选择一个或多个班级" allowClear value={targets} onChange={setTargets}
       options={classes.map(value=>({value,label:value}))}/></label>
-    <fieldset className="feedback-settings"><legend>提交后学生可查看</legend><div className="feedback-grid">
+    <fieldset className="feedback-settings"><legend>学生反馈设置</legend><label>反馈公布时机<Select value={afterReview?"review":"submit"} onChange={v=>setAfterReview(v==="review")} options={[{value:"submit",label:"交卷后"},{value:"review",label:"整份答卷批阅完成后"}]}/></label><div className="feedback-grid">
       <label><input type="checkbox" checked={showKey} onChange={e=>setKey(e.target.checked)}/>参考答案</label>
       <label><input type="checkbox" checked={showAnalysis} onChange={e=>setAnalysis(e.target.checked)}/>逐题解析</label>
+      <label><input type="checkbox" checked={showSubjective} onChange={e=>setSubjective(e.target.checked)}/>主观题得分</label>
       <label><input type="checkbox" checked={showScore} onChange={e=>setScore(e.target.checked)}/>客观题得分</label>
     </div></fieldset>
     {rows.map((q,i)=><fieldset key={q.key}><legend>第 {i+1} 题</legend>
@@ -174,7 +176,7 @@ export function Discussion({questions,students,act}:{questions:Q[],students:Reco
       </div></details>)}</Card>
 }
 
-export type Attempt={started:string,expires:string|null,draft:Record<number,{body?:string,choices?:number[],files?:number[]}>}
+export type Attempt={saved_at?:string|null,started:string,expires:string|null,draft:Record<number,{body?:string,choices?:number[],files?:number[]}>}
 type ResponseDraft={stored?:number[],body?:string,choices?:number[],files?:File[]}
 export function AnswerSheet({id,questions,act,attempt}:{attempt:Attempt,id:number,questions:Q[],act:Action}){
   const [values,setValues]=useState<Record<number,ResponseDraft>>(()=>Object.fromEntries(Object.entries(attempt.draft).map(([k,v])=>[k,{body:v.body,choices:v.choices,stored:v.files}]))),[error,setError]=useState(''),[busy,setBusy]=useState(false)
@@ -201,7 +203,7 @@ export function AnswerSheet({id,questions,act,attempt}:{attempt:Attempt,id:numbe
       if(await act('/tasks/'+id+(save?'/draft':'/submit'),answers) && save)notify('草稿已保存，可返回主页后继续作答。')
     }catch(e){setError((e as Error).message)}finally{setBusy(false)}
   }
-  return <>{seconds!==null&&<div className="timer" role="timer">{seconds===0?'作答时间已结束':'剩余时间　'+Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0')}</div>}{questions.map((q,i)=><section className="question-card" key={q.id}><Prompt q={q} i={i}/><div className="question-zone response-zone"><h4>{q.kind==='short'?'我的作答':'选择答案'}</h4>
+  return <>{seconds!==null&&<p>到时自动提交最后一次保存的作答。{attempt.saved_at?"上次保存："+new Date(attempt.saved_at).toLocaleTimeString():Object.keys(attempt.draft).length?"已有保存的草稿":"尚未保存"}</p>}{seconds!==null&&<div className="timer" role="timer">{seconds===0?'作答时间已结束':'剩余时间　'+Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0')}</div>}{questions.map((q,i)=><section className="question-card" key={q.id}><Prompt q={q} i={i}/><div className="question-zone response-zone"><h4>{q.kind==='short'?'我的作答':'选择答案'}</h4>
     {q.kind==='short'?<><Input.TextArea rows={3} placeholder="填写答案，也可以仅上传附件" value={values[q.id]?.body??''} onChange={e=>update(q.id,{body:e.target.value})}/>
       {(values[q.id]?.stored??[]).map(f=><a key={f} href={'/api/files/'+f} target="_blank" rel="noreferrer">已保存附件 #{f}　</a>)}
       <label>答案附件（可多选，每个最大 8 MB）<input type="file" multiple onChange={e=>update(q.id,{files:Array.from(e.target.files??[])})}/></label></>:

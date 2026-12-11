@@ -40,6 +40,8 @@ def migrate(db):
         started TEXT NOT NULL, expires TEXT, draft TEXT NOT NULL DEFAULT '{}', PRIMARY KEY(task,student))""")
     for table, columns in {
         "messages": {"read_at": "TEXT"},
+        "submissions": {"timed_out": "BOOLEAN NOT NULL DEFAULT FALSE"},
+        "attempts": {"saved_at": "TEXT"},
         "tasks": {"target_classes": "TEXT", "after_review": "BOOLEAN DEFAULT FALSE", "objective_only": "BOOLEAN DEFAULT FALSE", "category": "TEXT DEFAULT '作业'", "minutes": "INTEGER", "show_key": "BOOLEAN DEFAULT FALSE",
                   "show_analysis": "BOOLEAN DEFAULT FALSE", "show_score": "BOOLEAN DEFAULT TRUE"},
         "questions": {"explanation": "TEXT DEFAULT ''", "reference": "TEXT DEFAULT ''"},
@@ -96,7 +98,7 @@ def seed_task_examples(db):
             start = datetime.now(timezone.utc) - timedelta(minutes=50 if state == 4 else 2)
             expiry = (start + timedelta(minutes=minutes)).isoformat() if exam else None
             draft = {questions[0]["id"]: {"choices": [1]}}
-            db.execute("INSERT INTO attempts VALUES(%s,%s,%s,%s,%s)", (tid, account, start.isoformat(), expiry, json.dumps(draft)))
+            db.execute("INSERT INTO attempts(task,student,started,expires,draft) VALUES(%s,%s,%s,%s,%s)", (tid, account, start.isoformat(), expiry, json.dumps(draft)))
             if state in (1, 4):
                 continue
             sub = db.execute("INSERT INTO submissions(task,student) VALUES(%s,%s) RETURNING id", (tid, account)).fetchone()["id"]
@@ -181,7 +183,7 @@ def seed(db):
     db.execute("INSERT INTO samples VALUES('network-basics',%s)", (tid,))
 
 
-def record_answer(db, sub, q, value, student):
+def prepare_answer(db, q, value, student):
     data = {"body": value} if isinstance(value, str) else value
     files = list(dict.fromkeys(data.get("files", [])))
     choices = data.get("choices", [])
@@ -200,6 +202,11 @@ def record_answer(db, sub, q, value, student):
             raise ValueError("请为每道客观题选择有效答案。")
         body = "、".join(options[i] for i in sorted(choices))
         score = q["maximum"] if sorted(choices) == json.loads(q["solution"]) else 0
+    return body, score, files
+
+
+def record_answer(db, sub, q, value, student):
+    body, score, files = prepare_answer(db, q, value, student)
     db.execute("INSERT INTO answers VALUES(%s,%s,%s,%s)", (sub, q["id"], body, score))
     with db.cursor() as cur:
         cur.executemany("INSERT INTO answer_files VALUES(%s,%s,%s)", [(sub, q["id"], f) for f in files])
